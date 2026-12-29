@@ -1,0 +1,29 @@
+[workspace]
+members = ["rt-build", "examples/notes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/CyrixJD115/Rt"
+
+[package]
+name = "rt"
+description = "Rust apps with QML as their interface, and nothing in between to write"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "rt"
+
+[dependencies]
+cxx = "1"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[build-dependencies]
+cxx-build = "1"
+pkg-config = "0.3"
+rt-build = { path = "rt-build" }
