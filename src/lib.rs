@@ -1,6 +1,10 @@
 //! Rust apps with QML as their interface.
 //!
-//! ```ignore
+//! Put the window in `qml/Main.qml` and call `rt_build::app()` from
+//! `build.rs`. Run one [`App`] on the main thread. Use [`App::on`] for
+//! ordered changes and [`App::background`] for independent work.
+//!
+//! ```no_run
 //! fn main() -> std::process::ExitCode {
 //!     rt::App::new("org.example.Counter", "Counter")
 //!         .state("count", 0)

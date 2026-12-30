@@ -195,6 +195,8 @@ pub struct Qml {
     pub folder: &'static str,
 }
 
+/// One application per process. Configure it on the main thread, then
+/// call [`Self::run`]. A QML application can create multiple windows.
 pub struct App {
     id: String,
     title: String,
@@ -322,13 +324,21 @@ impl App {
         self
     }
 
-    /// Shows `Main.qml` and stays until it is closed.
+    /// Shows `Main.qml` and stays until it is closed. Call once on the main
+    /// thread. A second call, including one during shutdown, returns failure.
     ///
     /// Built for debugging it reads the folder itself and shows every change
     /// when it is saved. `RT_SHOT=file.png`, `RT_SCRIPT` and `RT_WAIT` are for
     /// tests: lines of script in the window, a picture, and the end.
     /// A debug test can set `RT_TEST_ROOT` to a private copy containing `qml/`.
     pub fn run(self, qml: Qml) -> ExitCode {
+        // The Qt application, singleton registration and Rust inbox are
+        // process-wide. Even a finished run can still have live handles.
+        static LAUNCHED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        if LAUNCHED.set(()).is_err() {
+            eprintln!("Rt: App::run can only be called once per process");
+            return ExitCode::FAILURE;
+        }
         let var = |k: &str| std::env::var(k).unwrap_or_default();
         let words: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
         // A test never joins the window somebody is working in.
@@ -336,6 +346,7 @@ impl App {
         let listener = if self.opened.is_some() && !test {
             match single::claim(&self.id, &words) {
                 single::Place::Handed => return ExitCode::SUCCESS,
+                single::Place::Unconfirmed => return ExitCode::FAILURE,
                 single::Place::First(at) => at,
             }
         } else { None };
@@ -367,12 +378,15 @@ impl App {
         let (start, finish) = (self.start, self.finish);
         let (end, ended) = mpsc::channel();
         *lock(&SHARED.begin) = Some(Box::new(move || {
-            if let Some(at) = listener {
+            let server = listener.and_then(|at| {
                 single::listen(at, |words, token| {
-                    hand(Job::Opened(words));
+                    if !hand(Job::Opened(words)) {
+                        return false;
+                    }
                     post("raise", "", token);
-                });
-            }
+                    true
+                }).inspect_err(|e| eprintln!("Rt: cannot listen for another start: {e}")).ok()
+            });
             hooks(&worker.handle, start);
             worker.take(Job::Opened(words));
             let serial = move || {
@@ -380,6 +394,8 @@ impl App {
                     worker.take(job);
                 }
                 hooks(&worker.handle, finish);
+                // Keep the single-instance lock through the final save.
+                drop(server);
             };
             match pool {
                 Some(pool) => pool.run(serial),
@@ -466,10 +482,8 @@ impl Worker {
     }
 }
 
-fn hand(job: Job) {
-    if let Some(s) = &*lock(&SHARED.jobs) {
-        let _ = s.serial.send(job);
-    }
+fn hand(job: Job) -> bool {
+    lock(&SHARED.jobs).as_ref().is_some_and(|s| s.serial.send(job).is_ok())
 }
 
 /// Qt is there to listen.
