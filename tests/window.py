@@ -15,6 +15,11 @@ def show(script="", wait=1500, program=program, **env):
         p = subprocess.run([program], env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software", "RT_SHOT": shot, "RT_WAIT": str(wait), "RT_SCRIPT": script} | env, capture_output=True, text=True, timeout=60)
         return p.returncode, p.stderr, os.path.getsize(shot) if os.path.exists(shot) else 0
 
+def wait_for(process, report, marker):
+    end = time.monotonic() + 10
+    while process.poll() is None and time.monotonic() < end and marker not in report.read_text():
+        time.sleep(.02)
+
 SAY = 'function say(w) { console.warn("SAID " + w) }; '
 cli = pathlib.Path(program).with_name("cargo-rt")
 if cli.is_file():
@@ -24,6 +29,14 @@ if cli.is_file():
         run = subprocess.run([cli, "rt", "new", counter, "--local", checkout], capture_output=True, text=True, timeout=10)
         check("cargo rt new creates the Rust and QML starter", run.returncode == 0 and all(
             (counter / name).is_file() for name in ("Cargo.toml", "build.rs", "src/main.rs", "qml/Main.qml")), run.stderr)
+        if run.returncode == 0:
+            manifest = (counter / "Cargo.toml").read_bytes()
+            package = subprocess.run([cli, "rt", "package", counter, "--bin", "new-counter",
+                "--id", "org.example.new_counter", "--name", "Counter"], cwd=counter,
+                capture_output=True, text=True, timeout=10)
+            check("cargo rt package protects the project directory", package.returncode != 0
+                and "already exists" in package.stderr and (counter / "Cargo.toml").read_bytes() == manifest,
+                package.stderr)
 code, log, size = show()
 check("shows a window", code == 0 and size > 2000, log)
 check("says nothing on its own", not log.strip(), log)
@@ -104,12 +117,24 @@ with tempfile.TemporaryDirectory() as d:
     board = pathlib.Path(d, "board")
     def replace(words):
         pathlib.Path(d, "new").write_text(words); os.replace(pathlib.Path(d, "new"), board)
-    # Read back through its own script; the file changes while it runs.
-    p = subprocess.Popen([program], env=plain | {"NOTES_BOARD": str(board), "RT_WAIT": "5000", "RT_STEP": "1000", "RT_SHOT": os.path.join(d, "shot.png"),
-        "RT_SCRIPT": "\n".join([SAY + 'say("board " + Rt.state.board)'] * 2 + ['Rt.state.find = "tea"'])}, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    time.sleep(1.2); replace("milk"); time.sleep(1.9); replace("bread")
-    out, log = p.communicate(timeout=30)
-    check("a file that is made, then replaced, is followed", log.count("SAID") == 2 and "SAID board milk" in log and "SAID board bread" in log, log)
+    # Let the actual binding acknowledge each change, even on a busy runner.
+    report = pathlib.Path(d, "board.log")
+    script = SAY + 'Rt.state.find = "tea"; root.title = Qt.binding(() => { const v = Rt.state.board; say("board " + (v || "ready")); return "Notes " + v })'
+    with report.open("w") as output:
+        p = subprocess.Popen([program], env=plain | {"NOTES_BOARD": str(board), "RT_WAIT": "5000",
+            "RT_SHOT": os.path.join(d, "shot.png"), "RT_SCRIPT": script}, stderr=output, stdout=subprocess.PIPE, text=True)
+        try:
+            wait_for(p, report, "SAID board ready")
+            replace("milk")
+            wait_for(p, report, "SAID board milk")
+            replace("bread")
+            out, _ = p.communicate(timeout=30)
+        finally:
+            if p.poll() is None:
+                p.kill(); p.wait()
+    log = report.read_text()
+    check("a file that is made, then replaced, is followed", p.returncode == 0
+        and 0 <= log.find("SAID board milk") < log.find("SAID board bread"), log)
     check("it finishes after the window closed", "was looking for tea" in out, out + log)
 
     first = subprocess.Popen([program], env=plain, stderr=subprocess.PIPE, text=True)
@@ -127,13 +152,14 @@ with tempfile.TemporaryDirectory() as d:
     check("one that was killed leaves no trace", alive and not log.strip(), log)
 
 # Save broken QML, repair it and continue the same script on the new window.
-if "debug" in program:
+if pathlib.Path(program).parent.name == "debug":
     script = "\n".join([
         SAY + 'root.width = 600; say("ready")',
         SAY + 'say("kept " + root.title + " " + root.width)',
         SAY + 'say("still " + root.title + " " + root.width)',
         'root.close(); hand.tap("new"); hand.type("saved"); hand.key("Return")',
         SAY + 'say(root.title + " " + root.width + " " + Rt.lists.notes.get(0).text)',
+        SAY + 'say("import " + root.title + " " + root.width)',
     ])
     with tempfile.TemporaryDirectory() as d:
         shot, report = pathlib.Path(d, "shot.png"), pathlib.Path(d, "log")
@@ -141,25 +167,25 @@ if "debug" in program:
         tree = pathlib.Path(d, "app")
         main = shutil.copytree(pathlib.Path(__file__).parent.parent / "examples/notes/qml", tree / "qml") / "Main.qml"
         text = main.read_text()
-        def save(source):
+        caption = main.with_name("Caption.qml")
+        caption.write_text('import QtQuick\nQtObject { property string label: "New" }\n')
+        def save(source, destination=main):
             new = tree / "new"
             new.write_text(source)
-            new.replace(main)
+            new.replace(destination)
         env = os.environ | {"QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software", "RT_SHOT": str(shot),
                             "RT_WAIT": "1500", "RT_STEP": "1000", "RT_SCRIPT": script, "RT_TEST_ROOT": str(tree)}
         with report.open("w") as output:
             p = subprocess.Popen([program], env=env, stderr=output)
-            def wait_for(marker):
-                end = time.monotonic() + 10
-                while p.poll() is None and time.monotonic() < end and marker not in report.read_text():
-                    time.sleep(.02)
             try:
-                wait_for("SAID ready")
+                wait_for(p, report, "SAID ready")
                 save(text.replace('title: "Notes"', 'title: "Notes"; oops'))
-                wait_for("SAID kept")
+                wait_for(p, report, "SAID kept")
                 save("import QtQuick\nItem {}\n")
-                wait_for("SAID still")
-                save(text.replace('title: "Notes"', 'title: "New"; onClosing: event => event.accepted = false'))
+                wait_for(p, report, "SAID still")
+                save(text.replace('title: "Notes"', 'Caption { id: caption }\n    title: caption.label; onClosing: event => event.accepted = false'))
+                wait_for(p, report, "SAID New 600 saved")
+                save('import QtQuick\nQtObject { property string label: "Updated" }\n', caption)
                 p.wait(timeout=15)
             finally:
                 if p.poll() is None:
@@ -168,6 +194,7 @@ if "debug" in program:
         check("a mistake while writing keeps the window", 0 <= log.find("Main.qml:") < log.find("SAID kept Notes 600"), log)
         check("an accidental non-window root keeps the window", 0 <= log.find("expected a Window") < log.find("SAID still Notes 600"), log)
         check("a saved file is shown at once and takes input", "SAID New 600 saved" in log, log)
+        check("editing only an imported component reloads its current contents", "SAID import Updated 600" in log, log)
         check("a canceled close keeps running and reload exits cleanly", p.returncode == 0 and shot.is_file(), log)
 else:
     code, log, _ = show(SAY + 'say(root.title)', RT_TEST_ROOT="/missing-rt-test-root")

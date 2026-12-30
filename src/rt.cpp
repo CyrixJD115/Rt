@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QClipboard>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QFontDatabase>
@@ -24,8 +25,10 @@
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QSurfaceFormat>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -857,6 +860,9 @@ int launch(rust::Str input) {
     }
     if (!rt::ready())
       return 1;
+#if QT_VERSION < QT_VERSION_CHECK(6, 10, 0)
+    std::unique_ptr<QTemporaryDir> currentTree;
+#endif
     QQmlApplicationEngine engine;
     native.engine = &engine;
     QJSEngine::setObjectOwnership(&native, QJSEngine::CppOwnership);
@@ -898,7 +904,20 @@ int launch(rust::Str input) {
         const auto was = window();
         const auto place = was ? was->geometry() : QRect();
         engine.clearComponentCache();
+#if QT_VERSION < QT_VERSION_CHECK(6, 10, 0)
+        // These versions retain components still used by the live window
+        // even after clearComponentCache(). Give the entire source tree
+        // fresh URLs so relative imports also pick up edits. No file copies.
+        auto nextTree = std::make_unique<QTemporaryDir>();
+        const auto alias = nextTree->filePath("app");
+        if (!nextTree->isValid() || !QFile::link(around, alias)) {
+          qWarning() << "Rt: cannot create a temporary link for" << around;
+          return;
+        }
+        engine.load(QUrl::fromLocalFile(alias + "/qml/Main.qml"));
+#else
         engine.load(main);
+#endif
         if (engine.rootObjects().size() == old.size())
           return; // it has a mistake: keep what worked
         if (was && !window()) {
@@ -910,6 +929,9 @@ int launch(rust::Str input) {
           window()->setGeometry(place);
         for (auto gone : old)
           delete gone;
+#if QT_VERSION < QT_VERSION_CHECK(6, 10, 0)
+        currentTree = std::move(nextTree);
+#endif
         qInfo() << "Rt: loaded again";
       });
     }
