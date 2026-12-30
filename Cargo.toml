@@ -1,5 +1,5 @@
 [workspace]
-members = ["rt-build", "examples/notes"]
+members = ["cargo-rt", "rt-build", "examples/dashboard", "examples/notes", "examples/search", "examples/workbench"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,13 @@
+[package]
+name = "rt-search"
+description = "Search a local text file while typing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rt = { path = "../.." }
+
+[build-dependencies]
+rt-build = { path = "../../rt-build" }

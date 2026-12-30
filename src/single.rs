@@ -46,7 +46,7 @@ pub fn claim(id: &str, words: &[String]) -> Place {
 }
 
 pub fn listen(at: UnixListener, act: impl Fn(Vec<String>, String) + Send + 'static) {
-    thread::spawn(move || {
+    let listener = thread::Builder::new().name("rt-open".into()).spawn(move || {
         for mut s in at.incoming().flatten() {
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut line = String::new();
@@ -58,4 +58,7 @@ pub fn listen(at: UnixListener, act: impl Fn(Vec<String>, String) + Send + 'stat
             let _ = s.write_all(b"ok\n");
         }
     });
+    if let Err(e) = listener {
+        eprintln!("Rt: cannot listen for another start: {e}");
+    }
 }

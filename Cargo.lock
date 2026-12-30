@@ -9,6 +9,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
+name = "cargo-rt"
+version = "0.1.0"
+
+[[package]]
 name = "cc"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -217,7 +221,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rt-dashboard"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "rt-build",
+]
+
+[[package]]
 name = "rt-notes"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "rt-build",
+ "serde",
+]
+
+[[package]]
+name = "rt-search"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "rt-build",
+]
+
+[[package]]
+name = "rt-workbench"
 version = "0.1.0"
 dependencies = [
  "rt",

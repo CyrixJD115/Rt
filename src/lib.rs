@@ -21,10 +21,14 @@
 //! }
 //! ```
 mod app;
+mod background;
 mod bridge;
+mod list;
 mod single;
 
-pub use app::{App, Error, Handle, Qml, Result};
+pub use app::{App, Batch, Error, Handle, Qml, Result};
+pub use background::Task;
+pub use list::ListEdits;
 pub use serde_json::{Value, json};
 
 /// The app's `qml` folder, as `rt_build` put it into the program.

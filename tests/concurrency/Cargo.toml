@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "rt-concurrency"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rt = { path = "../.." }
+
+[build-dependencies]
+rt-build = { path = "../../rt-build" }

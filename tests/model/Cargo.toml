@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "rt-model"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rt = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+rt-build = { path = "../../rt-build" }

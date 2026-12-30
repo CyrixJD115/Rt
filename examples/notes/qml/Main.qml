@@ -63,6 +63,6 @@ Window {
                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: root.change("drop", note.key) }
             }
         }
-        Text { width: parent.width; color: root.problem ? "#ff8192" : "#9eb5d3"; font.pixelSize: 12; text: root.problem || Rt.state.found + " notes · open for " + Rt.state.uptime + " s" + (Rt.state.board ? " · " + Rt.state.board : "") }
+        Text { width: parent.width; color: root.problem ? "#ff8192" : "#9eb5d3"; font.pixelSize: 12; text: root.problem || Rt.state.found + " notes · " + Rt.state.remaining + " left · open for " + Rt.state.uptime + " s" + (Rt.state.board ? " · " + Rt.state.board : "") }
     }
 }

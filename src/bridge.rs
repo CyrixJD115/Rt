@@ -6,14 +6,17 @@ mod ffi {
     unsafe extern "C++" {
         include!("rt.hpp");
         fn launch(options: &str) -> i32;
-        fn post(what: &str, name: &str, value: &str);
+        fn post(what: &str, name: &str, value: &str, edits: u64);
     }
     extern "Rust" {
-        fn ready();
-        fn called(id: u64, name: &str, args: &str);
-        fn written(name: &str, value: &str);
+        fn ready() -> bool;
+        fn called(id: u64, name: &str, args: &str) -> bool;
+        fn is_background(name: &str) -> bool;
+        fn cancel(id: u64) -> bool;
+        fn written(name: &str, value: &str) -> u64;
+        fn current(name: &str) -> String;
         fn changed(path: &str);
     }
 }
 pub use ffi::{launch, post};
-use crate::app::{called, changed, ready, written};
+use crate::app::{called, cancel, changed, current, is_background, ready, written};
