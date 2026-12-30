@@ -1,6 +1,7 @@
-//! Notes: a list that Rust keeps, a word QML writes, a clock from a thread.
+//! Notes: a list that Rust keeps, a word QML writes, a clock from a thread, a
+//! file that others write, and one window however often it is started.
 use serde::Serialize;
-use std::{process::ExitCode, thread, time::Duration};
+use std::{env, fs, process::ExitCode, thread, time::Duration};
 
 #[derive(Serialize, Clone)]
 struct Note {
@@ -14,7 +15,7 @@ fn main() -> ExitCode {
     let mut next = 3;
 
     rt::App::new("org.example.Notes", "Notes")
-        .list("notes", "key", &notes)
+        .begin(|rt| rt.list("notes", "key", &notes))
         .state("find", "")
         .state("uptime", 0)
         .state("found", 2)
@@ -40,7 +41,16 @@ fn main() -> ExitCode {
             }
         })
         .watch("find", |rt, _: String| rt.emit("searched", ()))
+        // `rt-notes buy milk` while it is open: a line in the window that is there.
+        .opened(|rt, words| if !words.is_empty() { rt.emit("words", words.join(" ")) })
+        .changed(|rt, path| rt.set("board", fs::read_to_string(path).unwrap_or_default().trim()))
+        .state("board", "")
         .start(|rt| {
+            // A file that others write is shown as it is.
+            if let Some(board) = env::var_os("NOTES_BOARD") {
+                rt.set("board", fs::read_to_string(&board).unwrap_or_default().trim());
+                rt.follow([board]);
+            }
             let rt = rt.clone();
             thread::spawn(move || {
                 for s in 0u64.. {
@@ -49,5 +59,6 @@ fn main() -> ExitCode {
                 }
             });
         })
+        .finish(|rt| if let Ok(find) = rt.get::<String>("find") && !find.is_empty() { println!("was looking for {find}") })
         .run(rt::qml!())
 }

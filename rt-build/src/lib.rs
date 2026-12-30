@@ -6,7 +6,7 @@
 //! }
 //! ```
 //! Everything in its `qml` folder goes into the program: QML as bytecode,
-//! pictures, fonts and shaders as they are.
+//! pictures and fonts as they are, and a shader `wave.frag` as `wave.frag.qsb`.
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -19,9 +19,13 @@ fn run(c: &mut Command) {
 
 /// Where Qt keeps `moc`, `rcc` and `qmlcachegen`.
 fn tools() -> PathBuf {
+    ask("QT_HOST_LIBEXECS")
+}
+
+fn ask(what: &str) -> PathBuf {
     println!("cargo:rerun-if-env-changed=QMAKE");
     let qmake = env::var_os("QMAKE").unwrap_or_else(|| "qmake6".into());
-    let out = Command::new(&qmake).args(["-query", "QT_HOST_LIBEXECS"]).output().unwrap_or_else(|e| panic!("{qmake:?}: {e}. Install Qt 6 with its development tools (Arch: qt6-base)"));
+    let out = Command::new(&qmake).args(["-query", what]).output().unwrap_or_else(|e| panic!("{qmake:?}: {e}. Install Qt 6 with its development tools (Arch: qt6-base)"));
     PathBuf::from(String::from_utf8(out.stdout).expect("a path").trim())
 }
 
@@ -57,12 +61,24 @@ impl App {
         self
     }
 
+    /// One file from elsewhere, by its new name: `.file("../art/fox.svg", "art/fox.svg")`.
+    pub fn file(self, from: impl Into<PathBuf>, to: &str) -> Self {
+        self.folder(from, to)
+    }
+
     pub fn build(self) {
         let (out, tools) = (PathBuf::from(env::var_os("OUT_DIR").expect("run from build.rs")), tools());
         let mut files = vec![];
         for (from, to) in &self.folders {
-            walk(from, to, &mut files);
+            if from.is_dir() {
+                walk(from, to, &mut files);
+            } else {
+                println!("cargo:rerun-if-changed={}", from.display());
+                files.push((from.clone(), to.clone()));
+            }
         }
+        live(&self.folders, &out.join("rt"));
+        shaders(&mut files, &out);
         assert!(files.iter().any(|f| f.1 == "qml/Main.qml"), "the window is missing: qml/Main.qml");
         let (mut list, mut units, mut paths) = (String::from("<RCC><qresource prefix=\"/\">\n"), String::new(), vec![]);
         for (file, name) in &files {
@@ -91,6 +107,42 @@ impl App {
             .file(out.join("files.cpp"))
             .compile("rt_app");
     }
+}
+
+/// The same folders side by side, for a debug build to read while they are
+/// written. It is only links.
+fn live(folders: &[(PathBuf, String)], to: &Path) {
+    let _ = fs::remove_dir_all(to);
+    #[cfg(unix)]
+    for (from, name) in folders {
+        let link = to.join(name);
+        fs::create_dir_all(link.parent().expect("a folder")).expect("a place to write");
+        let real = fs::canonicalize(from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+        std::os::unix::fs::symlink(real, link).expect("a place to write");
+    }
+}
+
+/// Qt draws with `.qsb`. One that is there already is taken as it is, so that
+/// only who writes shaders needs the tool for it.
+fn shaders(files: &mut Vec<(PathBuf, String)>, out: &Path) {
+    let source = |n: &str| [".frag", ".vert"].iter().any(|e| n.ends_with(e));
+    let (raw, mut kept): (Vec<_>, Vec<_>) = files.drain(..).partition(|f| source(&f.1));
+    for (file, name) in raw {
+        let made = format!("{name}.qsb");
+        if kept.iter().any(|f| f.1 == made) {
+            continue;
+        }
+        let to = out.join(made.replace('/', "-"));
+        let tool = ask("QT_HOST_BINS").join("qsb");
+        assert!(tool.is_file(), "{} needs {} (Arch: qt6-shadertools), or a {made} beside it", file.display(), tool.display());
+        let mut c = Command::new(tool);
+        if name.ends_with(".vert") {
+            c.arg("-b"); // Qt Quick draws several at once
+        }
+        run(c.args(["--glsl", "100 es,120,150,300 es", "--hlsl", "50", "--msl", "12", "-o"]).arg(&to).arg(&file));
+        kept.push((to, made));
+    }
+    *files = kept;
 }
 
 fn walk(from: &Path, to: &str, files: &mut Vec<(PathBuf, String)>) {

@@ -22,6 +22,7 @@
 //! ```
 mod app;
 mod bridge;
+mod single;
 
 pub use app::{App, Error, Handle, Qml, Result};
 pub use serde_json::{Value, json};
@@ -34,6 +35,6 @@ macro_rules! qml {
             fn rt_app_resources();
         }
         // SAFETY: rt_build wrote this function: it registers constant data.
-        $crate::Qml { load: || unsafe { rt_app_resources() }, folder: concat!(env!("CARGO_MANIFEST_DIR"), "/qml") }
+        $crate::Qml { load: || unsafe { rt_app_resources() }, folder: concat!(env!("OUT_DIR"), "/rt/qml") }
     }};
 }

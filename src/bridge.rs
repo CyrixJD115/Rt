@@ -12,7 +12,8 @@ mod ffi {
         fn ready();
         fn called(id: u64, name: &str, args: &str);
         fn written(name: &str, value: &str);
+        fn changed(path: &str);
     }
 }
 pub use ffi::{launch, post};
-use crate::app::{called, ready, written};
+use crate::app::{called, changed, ready, written};

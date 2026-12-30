@@ -15,7 +15,20 @@ Window {
     }
     Connections {
         target: Rt
-        function onSaid(name, data) { if (name === "searched") root.change("find") }
+        function onSaid(name, data) {
+            if (name === "searched") root.change("find")
+            if (name === "words") root.change("add", 0, data)
+        }
+    }
+
+    Shortcut { sequence: "Ctrl+F"; onActivated: find.input.forceActiveFocus() }
+    // `wave.frag` in this folder, compiled into the program. Drawn without a
+    // graphics card there is only the plain colour.
+    ShaderEffect {
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: 60
+        property color tone: "#7bf4db"
+        fragmentShader: "qrc:/qml/wave.frag.qsb"
     }
 
     component Field: Rectangle {
@@ -30,8 +43,8 @@ Window {
     Column {
         anchors { fill: parent; margins: 20 }
         spacing: 10
-        Field { hint: "A new note"; input.focus: true; input.onAccepted: { root.change("add", 0, input.text); input.clear() } }
-        Field { hint: "Find"; input.onTextEdited: Rt.state.find = input.text }
+        Field { objectName: "new"; hint: "A new note"; input.focus: true; input.onAccepted: { root.change("add", 0, input.text); input.clear() } }
+        Field { id: find; objectName: "find"; hint: "Find"; input.onTextEdited: Rt.state.find = input.text }
         ListView {
             width: parent.width; height: 380; spacing: 6; clip: true
             model: Rt.lists.notes
@@ -39,6 +52,7 @@ Window {
             displaced: Transition { NumberAnimation { property: "y"; duration: 200 } }
             delegate: Rectangle {
                 id: note
+                objectName: "note" + key
                 required property int key
                 required property string text
                 required property bool done
@@ -49,6 +63,6 @@ Window {
                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: root.change("drop", note.key) }
             }
         }
-        Text { width: parent.width; color: root.problem ? "#ff8192" : "#9eb5d3"; font.pixelSize: 12; text: root.problem || Rt.state.found + " notes · open for " + Rt.state.uptime + " s" }
+        Text { width: parent.width; color: root.problem ? "#ff8192" : "#9eb5d3"; font.pixelSize: 12; text: root.problem || Rt.state.found + " notes · open for " + Rt.state.uptime + " s" + (Rt.state.board ? " · " + Rt.state.board : "") }
     }
 }

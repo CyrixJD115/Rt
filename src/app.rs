@@ -1,12 +1,14 @@
-use crate::bridge;
+use crate::{bridge, single};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
     fmt::{self, Display},
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
     process::ExitCode,
     sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc},
+    time::Duration,
 };
 
 /// Words for the user. Anything with words of its own turns into one with `?`.
@@ -28,9 +30,13 @@ struct Wrapped<'a>(&'a Error);
 
 type Command = Box<dyn FnMut(&Handle, Value) -> Result<Value> + Send>;
 type Watcher = Box<dyn FnMut(&Handle, Value) + Send>;
+type Act<T> = Box<dyn FnMut(&Handle, T) + Send>;
+type Once = Box<dyn FnOnce(&Handle) + Send>;
 enum Job {
     Call { id: u64, name: String, args: Value },
     Written { name: String, value: Value },
+    Opened(Vec<String>),
+    Changed(PathBuf),
 }
 
 #[derive(Default)]
@@ -91,6 +97,13 @@ impl Handle {
         post("event", name, &plain(data));
     }
 
+    /// These files and folders from now on, instead of those before. `changed`
+    /// hears of each one that is written, replaced, made or removed.
+    pub fn follow<P: Into<PathBuf>>(&self, paths: impl IntoIterator<Item = P>) {
+        let all: Vec<PathBuf> = paths.into_iter().map(Into::into).collect();
+        post("follow", "", &json!(all));
+    }
+
     pub fn quit(&self, code: u8) {
         post("quit", "", &json!(code));
     }
@@ -111,13 +124,16 @@ pub struct App {
     handle: Handle,
     commands: HashMap<String, Command>,
     watchers: HashMap<String, Watcher>,
-    start: Vec<Box<dyn FnOnce(&Handle) + Send>>,
+    start: Vec<Once>,
+    finish: Vec<Once>,
+    opened: Option<Act<Vec<String>>>,
+    changed: Option<Act<PathBuf>>,
 }
 
 impl App {
     /// `id` is the name of the desktop file, such as `org.example.Notes`.
     pub fn new(id: &str, title: &str) -> Self {
-        Self { id: id.into(), title: title.into(), icon: String::new(), handle: Handle(()), commands: HashMap::new(), watchers: HashMap::new(), start: vec![] }
+        Self { id: id.into(), title: title.into(), icon: String::new(), handle: Handle(()), commands: HashMap::new(), watchers: HashMap::new(), start: vec![], finish: vec![], opened: None, changed: None }
     }
 
     /// A file in the program, such as `qml/icon.svg`.
@@ -134,6 +150,12 @@ impl App {
 
     pub fn list(self, name: &str, key: &str, rows: impl Serialize) -> Self {
         self.handle.list(name, key, rows);
+        self
+    }
+
+    /// Runs now, before there is a window: for what it shall not be seen without.
+    pub fn begin(self, act: impl FnOnce(&Handle)) -> Self {
+        act(&self.handle);
         self
     }
 
@@ -166,14 +188,53 @@ impl App {
         self
     }
 
+    /// Runs when the window has closed and every command before it is done.
+    /// The place to save what is not saved yet; it has five seconds.
+    pub fn finish(mut self, act: impl FnOnce(&Handle) + Send + 'static) -> Self {
+        self.finish.push(Box::new(act));
+        self
+    }
+
+    /// One window for each user. `act` gets the words after the program's name,
+    /// now and each time it is started again: that second program hands them over
+    /// and ends, and this window comes to the front. A path among them counts
+    /// from where the second one was started.
+    pub fn opened(mut self, act: impl FnMut(&Handle, Vec<String>) + Send + 'static) -> Self {
+        self.opened = Some(Box::new(act));
+        self
+    }
+
+    /// One of the files in `Handle::follow` changed. Not a loop: Qt is told by
+    /// the system, and several writes at once are one change.
+    pub fn changed(mut self, act: impl FnMut(&Handle, PathBuf) + Send + 'static) -> Self {
+        self.changed = Some(Box::new(act));
+        self
+    }
+
     /// Shows `Main.qml` and stays until it is closed.
     ///
     /// Built for debugging it reads the folder itself and shows every change
     /// when it is saved. `RT_SHOT=file.png`, `RT_SCRIPT` and `RT_WAIT` are for
-    /// tests: a line of script in the window, a picture, and the end.
+    /// tests: lines of script in the window, a picture, and the end.
     pub fn run(self, qml: Qml) -> ExitCode {
-        (qml.load)();
         let var = |k: &str| std::env::var(k).unwrap_or_default();
+        let words: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        // A test never joins the window somebody is working in.
+        let test = !var("RT_SHOT").is_empty() || !var("RT_SCRIPT").is_empty();
+        if self.opened.is_some() && !test {
+            match single::claim(&self.id, &words) {
+                single::Place::Handed => return ExitCode::SUCCESS,
+                single::Place::First(at) => {
+                    if let Some(at) = at {
+                        single::listen(at, |words, token| {
+                            hand(Job::Opened(words));
+                            post("raise", "", &json!(token));
+                        });
+                    }
+                }
+            }
+        }
+        (qml.load)();
         let folder = if cfg!(debug_assertions) && std::path::Path::new(qml.folder).join("Main.qml").is_file() { qml.folder } else { "" };
         let (send, jobs) = mpsc::channel();
         *lock(&SHARED.jobs) = Some(send);
@@ -181,19 +242,31 @@ impl App {
             // Later words wait in Qt's own queue, which begins with the window.
             let mut early = lock(&SHARED.early);
             json!({ "id": self.id, "title": self.title, "icon": self.icon, "folder": folder, "first": early.take().unwrap_or_default(),
-                "script": var("RT_SCRIPT"), "shot": var("RT_SHOT"), "wait": var("RT_WAIT").parse().unwrap_or(1500) })
+                "script": var("RT_SCRIPT"), "shot": var("RT_SHOT"), "wait": var("RT_WAIT").parse().unwrap_or(1500), "step": var("RT_STEP").parse().unwrap_or(400) })
         };
-        let mut worker = Worker { handle: self.handle, commands: self.commands, watchers: self.watchers };
-        let start = self.start;
+        let mut worker = Worker { handle: self.handle, commands: self.commands, watchers: self.watchers, opened: self.opened, changed: self.changed };
+        let (start, finish) = (self.start, self.finish);
+        let (end, ended) = mpsc::channel();
         *lock(&SHARED.begin) = Some(Box::new(move || {
             for act in start {
                 act(&worker.handle);
             }
+            worker.take(Job::Opened(words));
             for job in jobs {
                 worker.take(job);
             }
+            for act in finish {
+                act(&worker.handle);
+            }
+            let _ = end.send(());
         }));
-        ExitCode::from(bridge::launch(&options.to_string()).clamp(0, 255) as u8)
+        let code = bridge::launch(&options.to_string());
+        // No more commands: the thread does what is left and then finishes.
+        lock(&SHARED.jobs).take();
+        if lock(&SHARED.begin).take().is_none() && ended.recv_timeout(Duration::from_secs(5)).is_err() {
+            eprintln!("Rt: a command did not end in time");
+        }
+        ExitCode::from(code.clamp(0, 255) as u8)
     }
 }
 
@@ -201,6 +274,8 @@ struct Worker {
     handle: Handle,
     commands: HashMap<String, Command>,
     watchers: HashMap<String, Watcher>,
+    opened: Option<Act<Vec<String>>>,
+    changed: Option<Act<PathBuf>>,
 }
 
 impl Worker {
@@ -222,6 +297,16 @@ impl Worker {
             Job::Written { name, value } => {
                 if let Some(act) = self.watchers.get_mut(&name) {
                     let _ = catch_unwind(AssertUnwindSafe(|| act(&self.handle, value)));
+                }
+            }
+            Job::Opened(words) => {
+                if let Some(act) = &mut self.opened {
+                    let _ = catch_unwind(AssertUnwindSafe(|| act(&self.handle, words)));
+                }
+            }
+            Job::Changed(path) => {
+                if let Some(act) = &mut self.changed {
+                    let _ = catch_unwind(AssertUnwindSafe(|| act(&self.handle, path)));
                 }
             }
         }
@@ -249,4 +334,8 @@ pub(crate) fn written(name: &str, value: &str) {
     let value: Value = serde_json::from_str(value).unwrap_or_default();
     lock(&SHARED.state).insert(name.into(), value.clone());
     hand(Job::Written { name: name.into(), value });
+}
+
+pub(crate) fn changed(path: &str) {
+    hand(Job::Changed(path.into()));
 }
