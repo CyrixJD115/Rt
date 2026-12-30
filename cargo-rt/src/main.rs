@@ -1,5 +1,7 @@
 //! Standalone Cargo subcommand. Creating a project does not require Qt.
 mod doctor;
+#[cfg(target_os = "linux")]
+mod package;
 
 use std::{
     env,
@@ -14,7 +16,10 @@ const HELP: &str = "\
 cargo rt new <directory> [--local <Rt checkout>]
     Create a counter app in a new directory. By default, Cargo gets Rt from Git.
 cargo rt doctor
-    Check the Rust and Qt build tools without installing anything.";
+    Check the Rust and Qt build tools without installing anything.
+cargo rt package <directory> --bin <binary> --id <app.id> --name <title> [--icon <file.svg>] [-p <package>]
+    Build a locked release and stage a Linux executable and desktop launcher
+    in a new directory. Requires the application's Cargo.lock.";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -33,6 +38,8 @@ fn main() -> ExitCode {
         }
         Some((cmd, [])) if cmd == "doctor" => doctor::check(),
         Some((cmd, args)) if cmd == "new" => new(args),
+        #[cfg(target_os = "linux")]
+        Some((cmd, args)) if cmd == "package" => package::run(args),
         _ => Err(HELP.into()),
     };
     match result {

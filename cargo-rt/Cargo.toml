@@ -1,9 +1,12 @@
 [package]
 name = "cargo-rt"
-description = "Create an Rt application and check the local Qt toolchain"
+description = "Create and package Rt applications and check the local Qt toolchain"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+[dependencies]
+serde_json = "1"
