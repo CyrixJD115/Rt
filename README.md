@@ -4,8 +4,9 @@ Rust apps with QML as their interface, and nothing in between to write: no C++,
 no `moc`, no resource files, no bindings to declare. Rt uses the real Qt Quick
 engine (6.8 or newer), so everything QML can do is there.
 
-Rt is an alpha: names may still change. It was made for the apps of
-[Mirai-Hypr](https://github.com/CyrixJD115/Mirai-Hypr) and works without it.
+Rt is an alpha. Review the [changes](CHANGELOG.md) before upgrading,
+pin both Git dependencies to the same revision and commit your app's
+`Cargo.lock`. See the [Linux checks](docs/ci.md) for the Qt and Rust matrix.
 
 Try the examples with Rust 1.90 or newer and Qt Quick 6.8 or newer on Linux.
 Rt uses Unix sockets and symlinks. The build needs a C++20 compiler, `pkg-config`,
@@ -36,6 +37,16 @@ Click **Add one** or press Space, then edit `qml/Main.qml` while it runs.
 `--local` takes the path to an Rt checkout. Without it, the generated
 manifest uses the Git repository. The generator refuses existing directories.
 `doctor` reports missing build tools without installing anything.
+
+| Cargo command | What it does |
+| --- | --- |
+| `cargo rt doctor` | Checks the compiler, Qt tools and Qt Quick development files |
+| `cargo rt new my-counter` | Creates the Rust and QML starter |
+| `cargo rt package stage --bin my-counter --id org.example.my_counter --name Counter` | Builds with the app's lock file and stages a Linux executable and launcher |
+
+Run the last command from the generated project after its first build.
+The [packaging guide](docs/packaging.md) covers icons, workspace selection
+and the Qt libraries and plugins required on the destination machine.
 
 ## An app
 
@@ -121,8 +132,12 @@ bytecode, and reads nothing from the folder.
   keys and new roles can reset the model. QML reserves the name `id`.
 - `.ttf` and `.otf` files in `qml/` are ready to use. `.icon("qml/icon.svg")` is
   the window's icon. The `id` is also the Wayland app id: name the desktop file so.
-- `.opened` gets the words after the program's name when it starts, too. The window
-  that is open comes to the front.
+- Create one `App` per process and call `run` once on the main thread. A second
+  call returns failure. QML can create additional windows.
+- `.opened` receives the initial arguments and later launches through a local
+  socket in the user's private `XDG_RUNTIME_DIR`. Without that directory each
+  launch runs independently. A connected sender exits with failure if the
+  receiver doesn't confirm delivery. Replaying it could open files twice.
 
 ## Keyed lists
 
@@ -243,6 +258,11 @@ A debug build reads these folders as they are written, like `qml/` itself. A sha
 `fragmentShader: "qrc:/qml/wave.frag.qsb"`. That needs `qsb` (Arch: `qt6-shadertools`),
 unless a `wave.frag.qsb` is beside it already.
 
+Debug reload keeps the last working window if an edit fails to compile or
+replaces the window with a different root type. On Qt 6.8 and 6.9, reloads
+use a temporary link to the source tree to refresh imported components.
+Diagnostics may include that temporary path. Release builds load embedded QML.
+
 ## Tests without a screen
 
     RT_SHOT=shot.png RT_SCRIPT='Rt.call("add", 1)' QT_QPA_PLATFORM=offscreen ./counter
@@ -281,6 +301,9 @@ The [benchmark suite](tests/bench/README.md) measures
 command, state, event, list and synthetic input latency in real Qt windows.
 See the [model comparison](tests/model/README.md) for full snapshots and
 keyed edits, and the [GPU runs](tests/bench/gpu.md) for scrolling workloads.
+Run `bash tests/ci.sh --full` for the [complete offscreen suite](docs/ci.md).
+The [sustained window test](tests/soak) also supports long runs with memory,
+thread and descriptor samples.
 
 On Arch: `sudo pacman -Syu --needed rust gcc pkgconf qt6-base qt6-declarative`,
 and `qt6-shadertools` for shaders of your own (the example has one).

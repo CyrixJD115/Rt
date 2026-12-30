@@ -1,0 +1,69 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Qt ${{ matrix.qt }} / Rust ${{ matrix.rust }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - qt: '6.8.3'
+            rust: '1.90.0'
+          - qt: '6.9.3'
+            rust: stable
+          - qt: '6.10.3'
+            rust: stable
+          - qt: '6.11.3'
+            rust: stable
+          - qt: '6.12.1'
+            rust: stable
+            checks: --full
+    env:
+      QT_VERSION: ${{ matrix.qt }}
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - name: Install build and runtime prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv fonts-dejavu-core desktop-file-utils \
+            libgl-dev libegl-dev libfontconfig1 libxkbcommon0 libx11-6
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      - name: Install Qt Quick from the Qt SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          python3 -m venv aqt
+          aqt/bin/python -m pip install aqtinstall==3.3.0
+          aqt/bin/aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 \
+            --outputdir "$RUNNER_TEMP/qt" --timeout 30 \
+            --archives qtbase qtdeclarative qtsvg icu --modules qtshadertools
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify SDK and run offscreen suites
+        run: |
+          prefix="$RUNNER_TEMP/qt/$QT_VERSION/gcc_64"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          export QMAKE="$prefix/bin/qmake6" PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$prefix/lib" QT_PLUGIN_PATH="$prefix/plugins" QML_IMPORT_PATH="$prefix/qml"
+          test "$("$QMAKE" -query QT_VERSION)" = "$QT_VERSION"
+          test "$(pkg-config --modversion Qt6Quick)" = "$QT_VERSION"
+          test -x "$prefix/bin/qsb"
+          bash tests/ci.sh ${{ matrix.checks }}
+          ldd "$CARGO_TARGET_DIR/release/rt-notes" | grep -F "$prefix/lib/libQt6Quick.so"
